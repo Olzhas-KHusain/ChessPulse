@@ -47,6 +47,11 @@ python scripts/check-observability-config.py
 cd observability/oncall && python -m pytest -q
 ```
 
+None of these exercises the delivery path from Alertmanager to the responder. To
+check that too, post an alert to `http://127.0.0.1:9093/api/v2/alerts` and watch the
+responder log; the exact commands and the token-file ownership trap are in
+[`docs/observability.md`](../docs/observability.md) §6.1.
+
 ## Rules
 
 - Every port is bound to `127.0.0.1`. This stack has no authentication of its
