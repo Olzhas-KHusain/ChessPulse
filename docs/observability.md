@@ -67,6 +67,19 @@ The application container reaches the collector through
 `extra_hosts: host.docker.internal:host-gateway`. Set `OTEL_ENABLED=false` in
 the env file when the observability stack is not running.
 
+The stack was verified end to end on 2026-12-02 with a container built from
+`main` and `OTEL_SERVICE_NAME=chesspulse-smoke`: metrics (`12` `chesspulse_*`
+series in Prometheus), traces (Tempo, `rootServiceName=chesspulse-smoke`) and
+logs (Loki, `service_name=chesspulse-smoke`) all arrived; all eight dashboard
+panels evaluated without a PromQL error; all eight alert rules loaded with
+`health=ok`; a synthetic alert reached the on-call responder as `status=firing`
+and, after it was cleared, as `status=resolved`.
+
+A container started from an image older than the observability work looks
+healthy but exports nothing: `python -c "import opentelemetry.sdk"` inside it
+fails with `ModuleNotFoundError`. Rebuild before concluding that telemetry is
+broken (`docker compose build app`).
+
 ### 1.3 Stop
 
 ```bash
@@ -384,6 +397,31 @@ curl -fsS -X POST http://127.0.0.1:8080/alerts \
 
 Expected: `received: 1` and a diagnosis with `mode: "runbook"` unless an LLM is
 configured. A `401` means the token is wrong; `503` means it is not configured.
+
+This direct call does not exercise Alertmanager. To check the real delivery path,
+post the alert where Prometheus would send it (`startsAt` = now, `endsAt` = now
+plus 30 minutes) and watch the responder:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:9093/api/v2/alerts \
+  -H 'Content-Type: application/json' \
+  -d '[{"labels":{"alertname":"ChessPulseHighErrorRate","severity":"warning","instance":"smoke"},"annotations":{"summary":"smoke test"},"startsAt":"REPLACE_WITH_NOW_UTC","endsAt":"REPLACE_WITH_NOW_PLUS_30M_UTC"}]'
+
+docker compose --env-file .env.development -f observability/docker-compose.observability.yml \
+  logs --tail 5 oncall
+```
+
+Within `group_wait` (10 s) the responder logs
+`alert group processed alerts=1 status=firing mode=runbook`, and Alertmanager's own
+log shows no `Notify attempt failed`. Post a new body with `endsAt` in the past
+(and the same labels) to get `status=resolved`: `send_resolved` is on.
+
+If Alertmanager logs `unable to read authorization credentials ... permission
+denied`, the token file is not readable by its process. The official image runs
+as `nobody` (uid `65534`); `oncall-token-init` writes the file as `nobody` with
+mode `0600` for that reason. If you change the Alertmanager image, keep the
+ownership in `docker-compose.observability.yml` in sync with its user, or the
+whole alert path fails silently while `/-/status` still looks healthy.
 
 ---
 

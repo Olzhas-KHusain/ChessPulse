@@ -216,5 +216,68 @@ Free-plan caveats: service spins down after 15 idle minutes (first request wakes
 | Playwright e2e board + theme on public URL | ✅ 2/2 passed |
 | Playwright e2e full suite (search, tabs, games, analysis, form) | ⚠️ не пройдены на свелом инстансе — пустая БД, требуется успешный Refresh кэша из Chess.com; локально против заполненного compose-стека: 8/8 |
 | CI on `main` (`890e4d1`) | ✅ backend + frontend + Playwright e2e + GHCR build/push |
-| `RENDER_DEPLOY_HOOK` in GitHub Secrets | ✅ добавлен; пуши в `main` передеплоят сервис автоматически |
+| `RENDER_DEPLOY_HOOK` in GitHub Secrets | ✅ добавлен; позже заменён: прод‑деплой ручной (`promote.yml`), в `render.yaml` `autoDeploy: false`; пуш деплоит только development |
+
+## 11. Full recheck (2026-12-02)
+
+Scope: the whole repository at `52a49ee` (`main`, clean tree), not a single feature.
+Environment: Windows 11, Docker engine 29.9.1, Compose stack (`chesspulse-*`:
+`postgres:16.9-alpine` on `127.0.0.1:55432`, app, worker) rebuilt from `main` during
+this check, app image built 2026-12-02.
+
+| Check | Command / method | Result |
+| ----- | ---------------- | ------ |
+| Backend lint / format / types | `ruff check .`, `ruff format --check .`, `mypy` | ✅ 0 findings, 120 files formatted, 119 files typed |
+| Backend tests (with PostgreSQL) | `pytest -q` | ✅ **449 passed** |
+| Frontend lint / types | `npm run lint`, `npm run typecheck` | ✅ clean |
+| Frontend unit tests | `npm run test` (Vitest 4.1.12) | ✅ **38 passed** (5 files) |
+| Frontend format / build | `npm run format:check`, `npm run build` | ✅ formatted; built in ~16 s (chunk-size warning only) |
+| Frontend dependency audit | `npm audit` | ⚠️ not run: `registry.npmjs.org` was unreachable; nothing was concluded either way |
+| Compose stack | `docker ps` | ✅ app, worker and db healthy |
+| Liveness / data endpoint | `GET /health`, `GET /api/v1/players/olzhaswlk/overview?time_class=rapid&days=30` | ✅ `200`; `data_status=fresh`, `games_count=41`, `win_rate=53.66` |
+| Playwright e2e | `npx playwright test` against the rebuilt image | ✅ **8/8 passed** (1.0 min); `analysis.spec.ts` 5/5 on repeat |
+| Observability config | `python scripts/check-observability-config.py` | ✅ `observability config: OK` |
+| On-call tests / lint / types | `pytest -q`, `ruff check .`, `mypy app.py` | ✅ 10 passed, clean |
+| Live telemetry (metrics) | app container with `OTEL_ENABLED=true` → collector `:8889` | ✅ 12 `chesspulse_*` series in Prometheus |
+| Live telemetry (traces, logs) | Tempo search, Loki label values | ✅ `rootServiceName` / `service_name` = the smoke service |
+| Dashboard | 8 panel queries re-evaluated against Prometheus | ✅ no PromQL errors |
+| Alert rules | `/api/v1/rules` | ✅ 8 rules, all `health=ok`, `inactive` |
+| Alert delivery | synthetic alert → Alertmanager → on-call | ✅ `status=firing`, then `status=resolved` |
+| Backup restore | `scripts/verify-db-backup.ps1` on the 2026-11-24 dump | ✅ `Restore OK: image=postgres:18-alpine, alembic=0004, public tables=8` |
+| Secrets in git | `git ls-files`, `git grep` for credential URLs | ✅ no `.env`, no dumps, no credentials |
+| CI on `main` | GitHub Actions for `52a49ee` | ✅ 5/5 jobs |
+
+Findings and actions taken during the recheck:
+
+1. **The local Compose image was stale** (built 2026-11-04, three weeks before `main`). It ran
+   without the OTel dependency, so metrics, traces and logs were silently absent while the
+   stack looked healthy. Rebuilt with `docker compose build app` and reran the stack checks;
+   the empty-panel symptom is now documented in both runbooks.
+2. **Alert delivery was broken.** `oncall-token-init` wrote the token as `root:root 0600`, while
+   the Alertmanager image runs as `nobody` (uid `65534`). Every notification failed with
+   `unable to read authorization credentials ... permission denied`, and nothing reported it.
+   The init container now chowns the file to `65534:65534`; the full firing/resolved path was
+   verified afterwards.
+3. **One local e2e run failed before the cause was understood**: `analysis.spec.ts` waited 240 s
+   for accuracy while the shared worker was still catching up. The queued job had completed in
+   ~10 s and the page had returned to the landing view, so the defect was not reproduced; the
+   spec passes 8/8 on a drained queue, and CI retries twice. The queue-ordering caveat is
+   documented.
+4. **The development redeploy step in CI is inert.** The workflow reads
+   `RENDER_DEV_DEPLOY_HOOK`, while the repository secret is named `RENDER_DEPLOY_HOOK`; the
+   step's `if` sees an empty value and skips. Documented in §13.1 of the runbook; renaming the
+   secret (or adding the expected name) is a one-line fix in GitHub.
+5. **Production promotion is not armed.** The `production` GitHub Environment does not exist and
+   neither `RENDER_API_KEY` nor `RENDER_SERVICE_ID` is configured (the only environment-scoped
+   names are Render's auto-created `main - chesspulse-web` / `main - chesspulse-db`). The
+   workflow and `render.yaml` are correct; the promotion itself has never run.
+
+Not verified at this date (no credentials or no free target): production promotion through
+`promote.yml` against Render, the LLM triage mode (`LLM_API_KEY`), the Grafana Cloud OTLP
+path for Render, `infra/cloudformation.yml`, and the live `*.onrender.com` deployment. Open
+issue `#28` (personalized weakness report) is not implemented.
+
+Data note: the verified dump is from 2026-11-24 and the free database is deleted on
+2026-12-04. Games and analyses written after 2026-11-24 exist only in Render, so a final dump
+before that date is the only way to keep them.
 

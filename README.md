@@ -327,6 +327,12 @@ Deployment targets:
   database is 1 GB and expires after 30 days. Render has no free worker plan, so
   the blueprint sets `RUN_EMBEDDED_WORKER=1` and the container starts the analysis
   worker alongside the API.
+- **Backups**: `scripts/render-db-backup.ps1` dumps a Render database with a
+  `pg_dump` image that matches the server major version, and
+  `scripts/verify-db-backup.ps1` restores the newest dump into a throw-away
+  container and prints `Restore OK`. The verified dump is the only copy of the
+  production data: the free `chesspulse-db` expires on 2026-12-04 and is not
+  renewed (`docs/deployment.md` §10.4–10.5).
 - **AWS**: `infra/cloudformation.yml` provisions one free-tier `t3.micro` EC2
   instance with Docker and starts the whole compose stack; details and free-tier
   guardrails: `infra/README.md`.

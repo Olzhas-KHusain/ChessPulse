@@ -153,6 +153,11 @@ services:
   # token in a command line would expose it in `docker inspect`. A tiny init
   # container writes it once into a volume Alertmanager reads as a credentials
   # file. The token is never printed.
+  #
+  # The official Alertmanager image runs as `nobody` (uid 65534). A root-owned
+  # 0600 token file is unreadable for it, and every notification then fails with
+  # "unable to read authorization credentials ... permission denied". Chown the
+  # file to that uid so the 0600 mode stays.
   oncall-token-init:
     image: busybox:1.37
     restart: "no"
@@ -161,7 +166,7 @@ services:
     command:
       - sh
       - -c
-      - umask 077; printf '%s' "$$ONCALL_TOKEN" > /token/oncall_token
+      - umask 077; printf '%s' "$$ONCALL_TOKEN" > /token/oncall_token; chown 65534:65534 /token/oncall_token
     volumes:
       - oncall-token:/token
     logging: *default-logging

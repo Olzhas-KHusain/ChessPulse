@@ -95,6 +95,28 @@
 - ~~Production monitoring and alerting beyond the container healthchecks.~~ Implemented as
   an opt-in OpenTelemetry pipeline; see `docs/observability.md` and the limits below.
 
+## Backups and data durability
+
+- **No managed backups on the free plan.** Durability depends entirely on a manual
+  dump plus the restore check in `docs/deployment.md` §10.4. There is no schedule, no
+  rotation and no snapshot the project can rely on.
+- **One copy of the production data.** The 2026-11-24 dump of `chesspulse-db` was
+  restored and verified (`Restore OK: image=postgres:18-alpine, alembic=0004,
+  public tables=8`), but it lives on a single machine's disk (a synced folder) and is
+  not encrypted, versioned or exported anywhere else. Losing that file loses the data.
+- **The dump ages.** Anything written after the last dump (new games, analyses, new
+  players) is not in it. Taking a dump is a manual step, so "we have a backup" is only
+  as true as the date on the file.
+- **Version skew.** Local Compose runs PostgreSQL 16.9, while Render ran 18.6. A newer
+  dump cannot be read by an older `pg_restore` (`unsupported version (1.16) in file
+  header`), which is why the restore check runs in a container of the dump's own major
+  version instead of the Compose database.
+- **The free database expires on 2026-12-04 and is not renewed.** After that date
+  production has no database and database-backed endpoints return `500` until one is
+  recreated and restored.
+- **Dumps contain real data.** They hold usernames, games and PGNs. They are ignored by
+  git and must not be attached to issues, documents or chats.
+
 ## Observability and environments
 
 - **Telemetry is opt-in.** `OTEL_ENABLED=false` by default. A deployment can be healthy

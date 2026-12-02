@@ -29,7 +29,8 @@ even if the site happens to respond.
    a check pass. If the free tier cannot support the requirement, say so and use another
    free path (`infra/cloudformation.yml`), not a paid one.
 2. **No secrets in the repository, an issue, a chat message or a log.** That includes
-   `RENDER_DEPLOY_HOOK`, database URLs with passwords, `.env`, tokens and dumps.
+   `RENDER_DEV_DEPLOY_HOOK`, `RENDER_API_KEY`, database URLs with passwords, `.env`,
+   tokens and dumps.
 3. **Evidence, not adjectives.** "Deployed" means: the commit SHA, the CI run conclusion
    for that SHA, a `/health` response from the public URL and one database-backed
    request. `/health` alone is not proof of a working database or a working deployment.
@@ -717,12 +718,13 @@ upgrade silently.
 | `alembic check` reports changes | Model changed without a migration | Generate a revision and review it. |
 | Playwright cannot find a new control | Stale image | `docker compose --env-file .env.development up -d --build --wait`, then rerun. |
 | Playwright passes locally, fails in CI | Different data state or live provider | Read the trace; state the DB state; do not call it flaky without evidence. |
+| Local `analysis.spec.ts` times out on the accuracy check | The form report queues an analysis for every game in scope, so the shared worker is busy | Wait for `queued`/`running` rows in `analysis_jobs` to reach zero, then rerun; CI retries twice for this reason. |
 | Production did not redeploy after a push | By design: `autoDeploy: false` | Run the manual promotion workflow (6.3). |
 | Promotion run fails "no successful CI run" | The SHA has no green push-to-main run | Pick the merged SHA, wait for CI, or fix the failing job. |
-| Grafana panels are empty | OTel disabled, wrong endpoint, or metric names changed | Check `OTEL_ENABLED`, the app log, and `curl :8889/metrics`. |
+| Grafana panels are empty | OTel disabled, wrong endpoint, renamed metric, or an app image older than the OTel dependency | Check `OTEL_ENABLED`, `curl :8889/metrics` and `docker exec <app> python -c "import opentelemetry.sdk"`; rebuild the image if that import fails. |
 | On-call returns 401 | Token mismatch between Alertmanager and the service | Regenerate `ONCALL_TOKEN` in the env file and restart both. |
 | On-call returns 503 | `ONCALL_TOKEN` is empty | Set it; the service fails closed on purpose. |
-| Alerts never reach on-call | Alertmanager route or network | Check Alertmanager `/-/status` and its logs; the webhook must be `oncall:8080/alerts`. |
+| Alerts never reach on-call | Alertmanager route, network, or an unreadable token file | Look for `Notify attempt failed` in the Alertmanager log. `unable to read authorization credentials ... permission denied` means the file is not owned by the Alertmanager user (uid `65534` in the official image); `oncall-token-init` chowns it. |
 | Site works over HTTP on EC2 but not HTTPS | No TLS terminator in the template | Put a TLS reverse proxy in front, or use the Render path. |
 
 ---
@@ -770,7 +772,13 @@ Current blueprint: [`render.yaml`](../render.yaml). The existing public service 
    `RUN_EMBEDDED_WORKER=1` the worker starts too.
 5. Configure production promotion: create `RENDER_API_KEY` and `RENDER_SERVICE_ID`
    as secrets in the `production` GitHub Environment, and add required reviewers to
-   that Environment. `autoDeploy` stays `false`; a push does not deploy.
+   that Environment. `autoDeploy` stays `false`; a push does not deploy. The
+   `production` Environment does not exist until you create it (GitHub also creates
+   it lazily on the first run, without reviewers), and the promote job fails while
+   the two secrets are missing. The development hook in CI is read from
+   `RENDER_DEV_DEPLOY_HOOK` (or `RAILWAY_DEPLOY_HOOK`); a secret stored under another
+   name, for example the older `RENDER_DEPLOY_HOOK`, is ignored and the dev redeploy
+   step is skipped silently.
 6. Optional telemetry: set `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
    `OTEL_EXPORTER_OTLP_HEADERS` in the Render dashboard (see section 10.8).
 7. Verify section 8.
